@@ -1,4 +1,4 @@
-# Infrastructure for the Yandex Cloud Managed Service for Apache Kafka®, Managed Service for MongoDB, and Data Transfer
+# Infrastructure for the Yandex Cloud Managed Service for Apache Kafka®, Yandex StoreDoc, and Data Transfer
 #
 # RU: https://yandex.cloud/ru/docs/data-transfer/tutorials/mkf-to-mmg
 # EN: https://yandex.cloud/en/docs/data-transfer/tutorials/mkf-to-mmg
@@ -10,32 +10,31 @@ locals {
   source_kf_version    = "" # Desired version of Apache Kafka®. For available versions, see the documentation main page: https://yandex.cloud/en/docs/managed-kafka/.
   source_user_password = "" # Apache Kafka® user's password
 
-  # Target Managed Service for MongoDB cluster settings:
-  target_mg_version    = "" # Desired version of MongoDB. For available versions, see the documentation main page: https://yandex.cloud/en/docs/managed-mongodb/.
-  target_user_password = "" # MongoDB user's password
+  # Target Yandex StoreDoc cluster settings:
+  target_mg_version    = "" # Desired version of Yandex StoreDoc. For available versions, see the documentation main page: https://yandex.cloud/en/docs/storedoc/.
+  target_user_password = "" # Yandex StoreDoc user's password
 
-  # Specify these settings ONLY AFTER the clusters are created. Then run "terraform apply" command again.
-  # You should set up endpoints using the GUI to obtain their IDs
-  source_endpoint_id = "" # Source endpoint ID
-  target_endpoint_id = "" # Target endpoint ID
+  # Specify this setting ONLY AFTER the clusters are created. Then run "terraform apply" command again.
   transfer_enabled   = 0  # Set to 1 to enable Transfer
 
   # The following settings are predefined. Change them only if necessary.
-  network_name    = "network"          # Name of the network
-  subnet_name     = "subnet-a"         # Name of the subnet
-  kf_cluster_name = "kafka-cluster"    # Name of the Apache Kafka® cluster
-  kf_username     = "mkf-user"         # Username of the Apache Kafka® cluster
-  kf_topic        = "sensors"          # Name of the Apache Kafka® topic
-  mg_cluster_name = "mongodb-cluster"  # Name of the MongoDB cluster
-  mg_db_name      = "db1"              # Name of the MongoDB cluster database
-  mg_username     = "mmg-user"         # Username of the MongoDB cluster
-  transfer_name   = "mkf-mmg-transfer" # Name of the transfer from the Managed Service for Apache Kafka® to the Managed Service for MongoDB
+  network_name         = "network"               # Name of the network
+  subnet_name          = "subnet-a"              # Name of the subnet
+  kf_cluster_name      = "kafka-cluster"         # Name of the Apache Kafka® cluster
+  kf_username          = "mkf-user"              # Username of the Apache Kafka® cluster
+  kf_topic             = "sensors"               # Name of the Apache Kafka® topic
+  mg_cluster_name      = "storedoc-cluster"      # Name of the Yandex StoreDoc cluster
+  mg_db_name           = "db1"                   # Name of the Yandex StoreDoc cluster database
+  mg_username          = "mmg-user"              # Username of the Yandex StoreDoc cluster
+  source_endpoint_name = "mkf-source"            # Name of the source endpoint for the Managed Service for Apache Kafka® cluster
+  target_endpoint_name = "storedoc-target"       # Name of the target endpoint for the Yandex StoreDoc cluster
+  transfer_name        = "mkf-storedoc-transfer" # Name of the transfer from the Managed Service for Apache Kafka® to the Yandex StoreDoc
 }
 
 # Network infrastructure
 
 resource "yandex_vpc_network" "network" {
-  description = "Network for the Managed Service for Apache Kafka® and Managed Service for MongoDB clusters"
+  description = "Network for the Managed Service for Apache Kafka® and Yandex StoreDoc clusters"
   name        = local.network_name
 }
 
@@ -48,7 +47,7 @@ resource "yandex_vpc_subnet" "subnet-a" {
 }
 
 resource "yandex_vpc_security_group" "clusters-security-group" {
-  description = "Security group for the Managed Service for Apache Kafka and Managed Service for MongoDB clusters"
+  description = "Security group for the Managed Service for Apache Kafka and Yandex StoreDoc clusters"
   network_id  = yandex_vpc_network.network.id
 
   ingress {
@@ -59,7 +58,7 @@ resource "yandex_vpc_security_group" "clusters-security-group" {
   }
 
   ingress {
-    description    = "Allow connections to the Managed Service for MongoDB cluster from the Internet"
+    description    = "Allow connections to the Yandex StoreDoc cluster from the Internet"
     protocol       = "TCP"
     port           = 27018
     v4_cidr_blocks = ["0.0.0.0/0"]
@@ -94,6 +93,8 @@ resource "yandex_mdb_kafka_cluster" "kafka-cluster" {
         disk_type_id       = "network-hdd"
         disk_size          = 10 # GB
       }
+
+      kafka_config {}
     }
   }
 }
@@ -121,10 +122,10 @@ resource "yandex_mdb_kafka_user" "mkf-user" {
   }
 }
 
-# Infrastructure for the Managed Service for MongoDB cluster
+# Infrastructure for the Yandex StoreDoc cluster
 
 resource "yandex_mdb_mongodb_cluster" "mongodb-cluster" {
-  description        = "Managed Service for MongoDB cluster"
+  description        = "Yandex StoreDoc cluster"
   name               = local.mg_cluster_name
   environment        = "PRODUCTION"
   network_id         = yandex_vpc_network.network.id
@@ -147,13 +148,13 @@ resource "yandex_mdb_mongodb_cluster" "mongodb-cluster" {
   }
 }
 
-# Database of the Managed Service for MongoDB cluster
+# Database of the Yandex StoreDoc cluster
 resource "yandex_mdb_mongodb_database" "db1" {
   cluster_id = yandex_mdb_mongodb_cluster.mongodb-cluster.id
   name       = local.mg_db_name
 }
 
-# User of the Managed Service for MongoDB cluster
+# User of the Yandex StoreDoc cluster
 resource "yandex_mdb_mongodb_user" "mmg-user" {
   cluster_id = yandex_mdb_mongodb_cluster.mongodb-cluster.id
   name       = local.mg_username
@@ -166,11 +167,116 @@ resource "yandex_mdb_mongodb_user" "mmg-user" {
 
 # Data Transfer infrastructure
 
-resource "yandex_datatransfer_transfer" "mkf-mmg-transfer" {
+resource "yandex_datatransfer_endpoint" "mkf-source" {
+  description = "Source endpoint for the Managed Service for Apache Kafka® cluster"
   count       = local.transfer_enabled
-  description = "Transfer from the Managed Service for Apache Kafka® to the Managed Service for MongoDB"
+  name        = local.source_endpoint_name
+
+  settings {
+    kafka_source {
+      connection {
+        cluster_id = yandex_mdb_kafka_cluster.kafka-cluster.id
+      }
+
+      auth {
+        sasl {
+          user = local.kf_username
+
+          password {
+            raw = local.source_user_password
+          }
+        }
+      }
+
+      topic_names = [local.kf_topic]
+
+      parser {
+        json_parser {
+          data_schema {
+            fields {
+              fields {
+                name = "device_id"
+                type = "UTF8"
+                key  = true
+              }
+
+              fields {
+                name = "datetime"
+                type = "UTF8"
+              }
+
+              fields {
+                name = "latitude"
+                type = "DOUBLE"
+              }
+
+              fields {
+                name = "longitude"
+                type = "DOUBLE"
+              }
+
+              fields {
+                name = "altitude"
+                type = "DOUBLE"
+              }
+
+              fields {
+                name = "speed"
+                type = "DOUBLE"
+              }
+
+              fields {
+                name = "battery_voltage"
+                type = "DOUBLE"
+              }
+
+              fields {
+                name = "cabin_temperature"
+                type = "UINT16"
+              }
+
+              fields {
+                name = "fuel_level"
+                type = "UINT16"
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}
+
+resource "yandex_datatransfer_endpoint" "storedoc-target" {
+  description = "Target endpoint for the Yandex StoreDoc cluster"
+  count       = local.transfer_enabled
+  name        = local.target_endpoint_name
+  
+  settings {
+    mongo_target {
+      database       = local.mg_db_name
+      cleanup_policy = "DISABLED"
+
+      connection {
+        connection_options {
+          mdb_cluster_id = yandex_mdb_mongodb_cluster.mongodb-cluster.id
+          auth_source    = local.mg_db_name
+          user           = local.mg_username
+        
+          password {
+            raw = local.target_user_password
+          }
+        }
+      }
+    }
+  }
+}
+
+resource "yandex_datatransfer_transfer" "mkf-storedoc-transfer" {
+  count       = local.transfer_enabled
+  description = "Transfer from the Managed Service for Apache Kafka® to the Yandex StoreDoc"
   name        = local.transfer_name
-  source_id   = local.source_endpoint_id
-  target_id   = local.target_endpoint_id
+  source_id   = yandex_datatransfer_endpoint.mkf-source[0].id
+  target_id   = yandex_datatransfer_endpoint.storedoc-target[0].id
   type        = "INCREMENT_ONLY" # Replication data
 }
